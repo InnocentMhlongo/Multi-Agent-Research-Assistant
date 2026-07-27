@@ -1,0 +1,67 @@
+import requests
+import json
+
+OLLAMA_URL = 'http://localhost:11434/api/chat'
+MODEL = 'llama3'
+
+
+class BaseAgent:
+    def __init__(self, name: str, system_prompt: str, tools: list[dict]):
+        self.name = name
+        self.system_prompt = system_prompt
+        self.tools = tools  # list of tool description dicts
+
+    def _chat(self, messages: list[dict]) -> str:
+        """Send messages to Ollama and return the response string.
+        Returns a human-readable error message on failure instead of crashing.
+        """
+        payload = {
+            'model': MODEL,
+            'messages': messages,
+            'stream': False,
+        }
+        try:
+            response = requests.post(OLLAMA_URL, json=payload, timeout=60)
+            response.raise_for_status()  # catches non-200 HTTP responses
+            return response.json()['message']['content']
+        except requests.exceptions.ConnectionError:
+            return (
+                'I could not connect to Ollama. '
+                'Please make sure it is running with: ollama serve'
+            )
+        except requests.exceptions.Timeout:
+            return (
+                'The request to Ollama timed out. '
+                'The model may be too large for your machine — '
+                'try switching to a smaller model like phi3 in base_agent.py.'
+            )
+        except requests.exceptions.RequestException as e:
+            return f'An unexpected network error occurred: {e}'
+
+    def _build_tool_prompt(self) -> str:
+        """Describe tools to the model in the system prompt."""
+        if not self.tools:
+            return ''
+        lines = [
+            '\n\nYou have access to the following tools.',
+            'To call a tool, respond ONLY with valid JSON in this format:',
+            '{"tool": "<tool_name>", "args": {<key: value>}}',
+            'Available tools:'
+        ]
+        for t in self.tools:
+            lines.append(f'  - {t["name"]}: {t["description"]}')
+            lines.append(f'    Parameters: {t["params"]}')
+        return '\n'.join(lines)
+
+    def _parse_tool_call(self, text: str) -> dict | None:
+        """Try to parse the model response as a tool call JSON."""
+        try:
+            # Strip markdown code fences if present
+            clean = text.strip().strip('`').strip()
+            if clean.startswith('{'):
+                data = json.loads(clean)
+                if 'tool' in data and 'args' in data:
+                    return data
+        except json.JSONDecodeError:
+            pass
+        return None
